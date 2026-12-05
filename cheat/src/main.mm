@@ -153,7 +153,7 @@ __attribute__((constructor)) static void benchLoad(void) {
     // Runs before il2cpp initializes, which is exactly when the codegen pointer
     // table has to be replaced: class init copies the entry into its vtable.
     bool hooks = bench::Game::shared().installHooks();
-    bench::trace("bench b20 loaded image=%p hooks=%d", reinterpret_cast<void*>(bench::gImageBase), hooks ? 1 : 0);
+    bench::trace("bench b21 loaded image=%p hooks=%d", reinterpret_cast<void*>(bench::gImageBase), hooks ? 1 : 0);
     logInstallFacts();
     installCrashHandler();
 
