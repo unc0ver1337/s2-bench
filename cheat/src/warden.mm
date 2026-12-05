@@ -151,7 +151,7 @@ void defeatWardenProviders() {
     };
 
     for (const char* className : providerClasses) {
-        Class cls = objc_getClass(className);
+        Class cls = objc_lookUpClass(className);
         if (!cls) continue;
 
         unsigned int count = 0;
@@ -175,12 +175,12 @@ void defeatWardenProviders() {
 }
 
 void defeatBundleEvidence() {
-    Class bundleClass = objc_getClass("NSBundle");
+    Class bundleClass = objc_lookUpClass("NSBundle");
     if (bundleClass) {
         swizzleSelectorPair(bundleClass, "pathForResource:ofType:", "bench_pathForResource:ofType:", (IMP)&impNilPath);
     }
 
-    Class fileManagerClass = objc_getClass("NSFileManager");
+    Class fileManagerClass = objc_lookUpClass("NSFileManager");
     if (fileManagerClass) {
         swizzleSelectorPair(fileManagerClass, "fileExistsAtPath:", "bench_fileExistsAtPath:", (IMP)&impFileExists);
         swizzleSelectorPair(fileManagerClass, "fileExistsAtPath:isDirectory:", "bench_fileExistsAtPath:isDirectory:", (IMP)&impFileExistsDir);

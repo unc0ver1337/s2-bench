@@ -308,6 +308,6 @@ static UIColor* colorForDistance(float distance) {
 
 @end
 
-void benchStartUI(void) {
+extern "C" void benchStartUI(void) {
     [[BenchUI shared] start];
 }
