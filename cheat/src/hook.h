@@ -28,6 +28,12 @@ static inline void emitAbsJump(uint8_t* at, uint64_t destination) {
     memcpy(at + 8, &destination, sizeof(destination));
 }
 
+static inline bool protectRange(void* address, size_t length, int protection) {
+    uintptr_t page = reinterpret_cast<uintptr_t>(address) & ~static_cast<uintptr_t>(0x3FFF);
+    uintptr_t last = (reinterpret_cast<uintptr_t>(address) + length - 1) & ~static_cast<uintptr_t>(0x3FFF);
+    return mprotect(reinterpret_cast<void*>(page), last - page + 0x4000, protection) == 0;
+}
+
 // Replaces the first 16 bytes of target with a jump to detour.
 // The displaced instructions live in an executable trampoline followed by a jump to target+16.
 static inline bool installHook(void* target, void* detour, void** trampolineOut) {
@@ -38,23 +44,27 @@ static inline bool installHook(void* target, void* detour, void** trampolineOut)
         if (!piInstruction(prologue[i])) return false;
     }
 
+    // Trampoline is written RW, then flipped RX. Some kernels refuse RWX pages outright
+    // but still allow an mprotect to executable on an anonymous mapping this process owns.
     uint8_t* trampoline = reinterpret_cast<uint8_t*>(
-        mmap(nullptr, 0x4000, PROT_READ | PROT_WRITE | PROT_EXEC,
-             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        mmap(nullptr, 0x4000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     if (trampoline == MAP_FAILED) return false;
     memset(trampoline, 0, 0x4000);
 
     memcpy(trampoline, target, 16);
     emitAbsJump(trampoline + 16, reinterpret_cast<uint64_t>(target) + 16);
 
-    uintptr_t page = reinterpret_cast<uintptr_t>(target) & ~static_cast<uintptr_t>(0x3FFF);
-    if (mprotect(reinterpret_cast<void*>(page), 0x4000,
-                 PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+    if (!protectRange(trampoline, 32, PROT_READ | PROT_EXEC)) {
         munmap(trampoline, 0x4000);
         return false;
     }
 
+    if (!protectRange(target, 16, PROT_READ | PROT_WRITE)) {
+        munmap(trampoline, 0x4000);
+        return false;
+    }
     emitAbsJump(reinterpret_cast<uint8_t*>(target), reinterpret_cast<uint64_t>(detour));
+    protectRange(target, 16, PROT_READ | PROT_EXEC);
 
     sys_icache_invalidate(target, 16);
     sys_icache_invalidate(trampoline, 32);
