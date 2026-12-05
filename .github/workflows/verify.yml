@@ -1,0 +1,47 @@
+name: verify
+
+on:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Download source and build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p src out
+          gh release download source-ipa --dir src --clobber
+          cat src/source.ipa.part* > src/source.ipa
+          gh release download bench-10 --dir out --clobber
+          ls -l src out
+
+      - name: Compare archive inventories
+        run: |
+          set -euo pipefail
+          unzip -l src/source.ipa | awk 'NR>3 {print $1, $4}' | sort -k2 > src.list
+          unzip -l out/Standoff2_1.1.0_bench.ipa | awk 'NR>3 {print $1, $4}' | sort -k2 > out.list
+          echo "source entries: $(wc -l < src.list)"
+          echo "output entries: $(wc -l < out.list)"
+          echo "--- only in source ---"
+          comm -23 src.list out.list | head -n 20
+          echo "--- only in output ---"
+          comm -13 src.list out.list | head -n 20
+          echo "--- size totals ---"
+          unzip -l src/source.ipa | tail -n 1
+          unzip -l out/Standoff2_1.1.0_bench.ipa | tail -n 1
+
+      - name: Inspect injected binary
+        run: |
+          set -euo pipefail
+          mkdir -p x
+          unzip -o -q out/Standoff2_1.1.0_bench.ipa 'Payload/Standoff2.app/Frameworks/libbench.dylib' -d x
+          unzip -o -q out/Standoff2_1.1.0_bench.ipa 'Payload/Standoff2.app/Frameworks/UnityFramework.framework/UnityFramework' -d x
+          file x/Payload/Standoff2.app/Frameworks/libbench.dylib
+          otool -L x/Payload/Standoff2.app/Frameworks/UnityFramework.framework/UnityFramework | grep -i bench
+          codesign -dv x/Payload/Standoff2.app/Frameworks/libbench.dylib 2>&1 | head -n 5
+          xcrun nm -gU x/Payload/Standoff2.app/Frameworks/libbench.dylib | head -n 20
+          shasum -a 256 out/Standoff2_1.1.0_bench.ipa
