@@ -360,7 +360,7 @@ static const CGFloat kRowGap = 36.0f;
     CGFloat height = 48.0f + rows * kRowGap + 6.0f;
 
     self.panel = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, height)];
-    self.panel.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent(0.82f)];
+    self.panel.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.82f];
     self.panel.layer.cornerRadius = 14.0f;
     self.panel.layer.borderWidth = 1.0f;
     self.panel.layer.borderColor = [[UIColor colorWithRed:0.25f green:1.0f blue:0.35f alpha:0.6f] CGColor];
