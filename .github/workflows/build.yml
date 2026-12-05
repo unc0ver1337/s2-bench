@@ -1,4 +1,4 @@
-name: build
+﻿name: build
 
 on:
   workflow_dispatch:
@@ -7,7 +7,7 @@ on:
 
 jobs:
   ipa:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 90
     permissions:
       contents: write
@@ -89,3 +89,4 @@ jobs:
           gh release create "$TAG" --title "Bench build ${GITHUB_RUN_NUMBER}" --notes "Standoff 2 1.1.0 with bench ESP/aimbot." --repo "$GITHUB_REPOSITORY" || true
           gh release upload "$TAG" ./* --clobber --repo "$GITHUB_REPOSITORY"
           echo "release=$TAG" >> "$GITHUB_STEP_SUMMARY"
+
