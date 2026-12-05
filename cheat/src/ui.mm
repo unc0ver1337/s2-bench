@@ -1,13 +1,12 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
 
 #include "game.h"
 #include "settings.h"
 
 using bench::Game;
 using bench::PlayerSnapshot;
-using bench::Settings;
-using bench::Vec2;
 
 static UIColor* colorForDistance(float distance) {
     float t = distance / 120.0f;
@@ -18,6 +17,48 @@ static UIColor* colorForDistance(float distance) {
                             blue:0.35f
                            alpha:1.0f];
 }
+
+#pragma mark - Orientation
+
+static UIInterfaceOrientationMask benchSupportedOrientations(id self, SEL _cmd, UIWindow* window) {
+    (void)self;
+    (void)_cmd;
+    (void)window;
+    return UIInterfaceOrientationMaskLandscape;
+}
+
+__attribute__((constructor)) static void benchOrientationInit(void) {
+    Class appClass = objc_lookUpClass("UIApplication");
+    if (!appClass) return;
+    Method method = class_getInstanceMethod(appClass, @selector(supportedInterfaceOrientationsForWindow:));
+    if (!method) return;
+    method_setImplementation(method, (IMP)&benchSupportedOrientations);
+}
+
+@interface BenchViewController : UIViewController
+@end
+
+@implementation BenchViewController
+
+- (BOOL)shouldAutorotate {
+    return YES;
+}
+
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    return UIInterfaceOrientationMaskLandscape;
+}
+
+- (UIInterfaceOrientation)preferredInterfaceOrientationForPresentation {
+    return UIInterfaceOrientationLandscapeRight;
+}
+
+- (BOOL)prefersStatusBarHidden {
+    return YES;
+}
+
+@end
+
+#pragma mark - ESP layer
 
 @interface BenchESPView : UIView
 @end
@@ -37,7 +78,7 @@ static UIColor* colorForDistance(float distance) {
 
 - (void)drawRect:(CGRect)rect {
     Game& game = Game::shared();
-    const Settings& settings = bench::gSettings;
+    const bench::Settings& settings = bench::gSettings;
     if (!settings.espEnabled) return;
 
     CGContextRef context = UIGraphicsGetCurrentContext();
@@ -59,9 +100,6 @@ static UIColor* colorForDistance(float distance) {
             if (height > 6.0f && height < 4000.0f) {
                 CGRect box = CGRectMake(player.boxTop.x - width * 0.5f, top, width, height);
                 CGContextStrokeRect(context, box);
-                CGContextSetLineWidth(context, 2.0f);
-                CGContextStrokeRect(context, CGRectMake(box.origin.x - 1, box.origin.y - 1, 4, 4));
-                CGContextSetLineWidth(context, 1.0f);
             }
         }
 
@@ -117,53 +155,26 @@ static UIColor* colorForDistance(float distance) {
 
 @end
 
-@interface BenchMenuButton : UIView
-@property(nonatomic, strong) UILabel* label;
-@end
+#pragma mark - Controls
 
-@implementation BenchMenuButton
-
-- (instancetype)initWithFrame:(CGRect)frame {
-    self = [super initWithFrame:frame];
-    if (self) {
-        self.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.55f];
-        self.layer.cornerRadius = frame.size.width * 0.5f;
-        self.layer.borderWidth = 1.0f;
-        self.layer.borderColor = [[UIColor colorWithRed:0.25f green:1.0f blue:0.35f alpha:1.0f] CGColor];
-        _label = [[UILabel alloc] initWithFrame:self.bounds];
-        _label.text = @"B";
-        _label.textAlignment = NSTextAlignmentCenter;
-        _label.textColor = [UIColor colorWithRed:0.25f green:1.0f blue:0.35f alpha:1.0f];
-        _label.font = [UIFont boldSystemFontOfSize:20.0f];
-        [self addSubview:_label];
-    }
-    return self;
-}
-
-@end
-
-@interface BenchRootView : UIView
-@property(nonatomic, weak) UIView* passthroughView;
-@end
-
-@implementation BenchRootView
-
-- (UIView*)hitTest:(CGPoint)point withEvent:(UIEvent*)event {
-    UIView* hit = [super hitTest:point withEvent:event];
-    if (hit == self || hit == self.passthroughView) return nil;
-    return hit;
-}
-
-@end
+static const CGFloat kButtonSize = 46.0f;
+static const CGFloat kRowHeight = 34.0f;
+static const CGFloat kRowGap = 36.0f;
 
 @interface BenchUI : NSObject
-@property(nonatomic, strong) UIWindow* window;
+@property(nonatomic, strong) UIWindow* espWindow;
+@property(nonatomic, strong) UIWindow* controlWindow;
 @property(nonatomic, strong) BenchESPView* espView;
-@property(nonatomic, strong) BenchMenuButton* menuButton;
+@property(nonatomic, strong) UIView* button;
+@property(nonatomic, strong) UILabel* buttonLabel;
 @property(nonatomic, strong) UIView* panel;
+@property(nonatomic, strong) UIView* header;
+@property(nonatomic, strong) UILabel* headerLabel;
 @property(nonatomic, strong) CADisplayLink* link;
-@property(nonatomic, assign) CGPoint dragStart;
-@property(nonatomic, assign) CGPoint buttonOrigin;
+@property(nonatomic, assign) BOOL menuOpen;
+@property(nonatomic, assign) CGPoint buttonCenter;
+@property(nonatomic, assign) CGPoint dragStartOrigin;
+@property(nonatomic, assign) CGPoint dragStartCenter;
 @end
 
 @implementation BenchUI
@@ -176,119 +187,219 @@ static UIColor* colorForDistance(float distance) {
 }
 
 - (void)start {
-    if (self.window) return;
-    CGRect bounds = [UIScreen mainScreen].bounds;
-    self.window = [[UIWindow alloc] initWithFrame:bounds];
-    self.window.windowLevel = UIWindowLevelAlert + 50.0f;
-    self.window.backgroundColor = [UIColor clearColor];
-    self.window.rootViewController = [[UIViewController alloc] init];
-    self.window.rootViewController.view.backgroundColor = [UIColor clearColor];
+    if (self.espWindow) return;
+    UIScreen* screen = [UIScreen mainScreen];
+    CGRect bounds = screen.bounds;
+    if (bounds.size.width < bounds.size.height) {
+        bounds = CGRectMake(bounds.origin.x, bounds.origin.y, bounds.size.height, bounds.size.width);
+    }
 
-    BenchRootView* root = [[BenchRootView alloc] initWithFrame:bounds];
-    root.backgroundColor = [UIColor clearColor];
-    self.window.rootViewController.view = root;
+    self.espWindow = [[UIWindow alloc] initWithFrame:bounds];
+    self.espWindow.windowLevel = UIWindowLevelAlert + 40.0f;
+    self.espWindow.backgroundColor = [UIColor clearColor];
+    self.espWindow.userInteractionEnabled = NO;
+    self.espWindow.rootViewController = [[BenchViewController alloc] init];
+    self.espView = [[BenchESPView alloc] initWithFrame:self.espWindow.bounds];
+    [self.espWindow.rootViewController.view addSubview:self.espView];
 
-    self.espView = [[BenchESPView alloc] initWithFrame:bounds];
-    [root addSubview:self.espView];
-    root.passthroughView = self.espView;
+    self.controlWindow = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, kButtonSize, kButtonSize)];
+    self.controlWindow.windowLevel = UIWindowLevelAlert + 41.0f;
+    self.controlWindow.backgroundColor = [UIColor clearColor];
+    self.controlWindow.rootViewController = [[BenchViewController alloc] init];
+    UIView* controlRoot = self.controlWindow.rootViewController.view;
+    controlRoot.backgroundColor = [UIColor clearColor];
 
-    CGFloat buttonSize = 44.0f;
-    self.menuButton = [[BenchMenuButton alloc] initWithFrame:CGRectMake(18.0f, 120.0f, buttonSize, buttonSize)];
-    [root addSubview:self.menuButton];
+    self.button = [[UIView alloc] initWithFrame:CGRectMake(0, 0, kButtonSize, kButtonSize)];
+    self.button.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.55f];
+    self.button.layer.cornerRadius = kButtonSize * 0.5f;
+    self.button.layer.borderWidth = 1.0f;
+    self.button.layer.borderColor = [[UIColor colorWithRed:0.25f green:1.0f blue:0.35f alpha:1.0f] CGColor];
+    self.buttonLabel = [[UILabel alloc] initWithFrame:self.button.bounds];
+    self.buttonLabel.text = @"B";
+    self.buttonLabel.textAlignment = NSTextAlignmentCenter;
+    self.buttonLabel.textColor = [UIColor colorWithRed:0.25f green:1.0f blue:0.35f alpha:1.0f];
+    self.buttonLabel.font = [UIFont boldSystemFontOfSize:20.0f];
+    [self.button addSubview:self.buttonLabel];
+    [controlRoot addSubview:self.button];
 
-    UIPanGestureRecognizer* pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
-    [self.menuButton addGestureRecognizer:pan];
-    UITapGestureRecognizer* tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(togglePanel)];
-    [self.menuButton addGestureRecognizer:tap];
+    UIPanGestureRecognizer* buttonPan =
+        [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleButtonPan:)];
+    [self.button addGestureRecognizer:buttonPan];
+    UITapGestureRecognizer* buttonTap =
+        [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(openMenu)];
+    [self.button addGestureRecognizer:buttonTap];
 
-    [self buildPanelInView:root];
+    [self buildPanelInView:controlRoot];
+    self.panel.hidden = YES;
 
-    self.window.hidden = NO;
+    self.espWindow.hidden = NO;
+    self.controlWindow.hidden = NO;
+
+    for (UIWindow* window in [UIApplication sharedApplication].windows) {
+        if (window != self.espWindow && window != self.controlWindow) {
+            [window makeKeyWindow];
+            break;
+        }
+    }
+
+    self.buttonCenter = CGPointMake(bounds.size.width * 0.5f, 64.0f);
+    [self layoutButton];
+
+    if (@available(iOS 16.0, *)) {
+        UIWindowScene* scene = (UIWindowScene*)self.espWindow.windowScene;
+        if (scene) {
+            UIWindowSceneGeometryPreferencesIOS* preferences =
+                [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:UIInterfaceOrientationMaskLandscape];
+            [scene requestGeometryUpdateWithPreferences:preferences errorHandler:nil];
+        }
+    }
 
     self.link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick)];
     [self.link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
-
-    CGFloat scale = [UIScreen mainScreen].scale;
-    Game::shared().setScreenSize(bounds.size.width * scale, bounds.size.height * scale);
 }
 
-- (void)handlePan:(UIPanGestureRecognizer*)pan {
-    CGPoint translation = [pan translationInView:self.window];
+- (void)layoutButton {
+    self.controlWindow.frame = CGRectMake(self.buttonCenter.x - kButtonSize * 0.5f,
+                                          self.buttonCenter.y - kButtonSize * 0.5f,
+                                          kButtonSize, kButtonSize);
+    self.button.frame = self.controlWindow.rootViewController.view.bounds;
+}
+
+- (void)handleButtonPan:(UIPanGestureRecognizer*)pan {
+    if (self.menuOpen) return;
+    CGRect bounds = self.espWindow.bounds;
+    CGPoint translation = [pan translationInView:self.espWindow];
     if (pan.state == UIGestureRecognizerStateBegan) {
-        self.buttonOrigin = self.menuButton.frame.origin;
+        self.dragStartCenter = self.buttonCenter;
     }
-    CGRect frame = self.menuButton.frame;
-    frame.origin.x = self.buttonOrigin.x + translation.x;
-    frame.origin.y = self.buttonOrigin.y + translation.y;
-    self.menuButton.frame = frame;
+    CGFloat half = kButtonSize * 0.5f;
+    CGPoint center = CGPointMake(self.dragStartCenter.x + translation.x,
+                                 self.dragStartCenter.y + translation.y);
+    center.x = fminf(fmaxf(center.x, half + 4.0f), bounds.size.width - half - 4.0f);
+    center.y = fminf(fmaxf(center.y, half + 4.0f), bounds.size.height - half - 4.0f);
+    self.buttonCenter = center;
+    [self layoutButton];
 }
 
-- (void)togglePanel {
-    self.panel.hidden = !self.panel.hidden;
+- (void)openMenu {
+    if (self.menuOpen) return;
+    self.menuOpen = YES;
+    self.panel.hidden = NO;
+    [self layoutPanelCentered];
+    self.controlWindow.frame = self.panel.frame;
+    self.panel.frame = self.controlWindow.rootViewController.view.bounds;
 }
 
-- (UIView*)rowWithTitle:(NSString*)title control:(UIView*)control y:(CGFloat)y {
-    UIView* row = [[UIView alloc] initWithFrame:CGRectMake(12.0f, y, 256.0f, 34.0f)];
-    UILabel* label = [[UILabel alloc] initWithFrame:CGRectMake(0.0f, 0.0f, 170.0f, 34.0f)];
+- (void)closeMenu {
+    if (!self.menuOpen) return;
+    self.menuOpen = NO;
+    self.panel.hidden = YES;
+    [self layoutButton];
+}
+
+- (void)layoutPanelCentered {
+    CGRect bounds = self.espWindow.bounds;
+    CGSize size = self.panel.frame.size;
+    CGPoint origin = CGPointMake((bounds.size.width - size.width) * 0.5f,
+                                 (bounds.size.height - size.height) * 0.5f);
+    self.panel.frame = CGRectMake(origin.x, origin.y, size.width, size.height);
+}
+
+- (void)handleHeaderPan:(UIPanGestureRecognizer*)pan {
+    CGRect screen = self.espWindow.bounds;
+    CGPoint translation = [pan translationInView:self.espWindow];
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        self.dragStartOrigin = self.controlWindow.frame.origin;
+    }
+    CGFloat width = self.panel.frame.size.width;
+    CGFloat height = self.panel.frame.size.height;
+    CGFloat x = self.dragStartOrigin.x + translation.x;
+    CGFloat y = self.dragStartOrigin.y + translation.y;
+    x = fminf(fmaxf(x, 4.0f), screen.size.width - width - 4.0f);
+    y = fminf(fmaxf(y, 4.0f), screen.size.height - height - 4.0f);
+    self.controlWindow.frame = CGRectMake(x, y, width, height);
+    self.panel.frame = self.controlWindow.rootViewController.view.bounds;
+}
+
+- (UIView*)makeRowWithTitle:(NSString*)title control:(UIView*)control y:(CGFloat)y width:(CGFloat)width {
+    UIView* row = [[UIView alloc] initWithFrame:CGRectMake(0.0f, y, width, kRowHeight)];
+    UILabel* label = [[UILabel alloc] initWithFrame:CGRectMake(4.0f, 0.0f, 104.0f, kRowHeight)];
     label.text = title;
     label.textColor = [UIColor whiteColor];
     label.font = [UIFont systemFontOfSize:13.0f];
     [row addSubview:label];
-    control.frame = CGRectMake(190.0f, 2.0f, control.frame.size.width, control.frame.size.height);
+    control.frame = CGRectMake(116.0f, (kRowHeight - control.frame.size.height) * 0.5f,
+                               width - 116.0f - 6.0f, control.frame.size.height);
     [row addSubview:control];
     return row;
 }
 
-- (UISwitch*)addSwitchTo:(UIView*)container title:(NSString*)title y:(CGFloat)y value:(BOOL)value action:(SEL)action {
+- (UISwitch*)addSwitchTo:(UIView*)container title:(NSString*)title y:(CGFloat)y width:(CGFloat)width value:(BOOL)value action:(SEL)action {
     UISwitch* toggle = [[UISwitch alloc] initWithFrame:CGRectMake(0, 0, 51, 31)];
     toggle.on = value;
-    toggle.transform = CGAffineTransformMakeScale(0.8f, 0.8f);
+    toggle.transform = CGAffineTransformMakeScale(0.75f, 0.75f);
     [toggle addTarget:self action:action forControlEvents:UIControlEventValueChanged];
-    [container addSubview:[self rowWithTitle:title control:toggle y:y]];
+    [container addSubview:[self makeRowWithTitle:title control:toggle y:y width:width]];
     return toggle;
 }
 
-- (UISlider*)addSliderTo:(UIView*)container title:(NSString*)title y:(CGFloat)y min:(float)mn max:(float)mx value:(float)value action:(SEL)action {
-    UISlider* slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 96, 31)];
+- (UISlider*)addSliderTo:(UIView*)container title:(NSString*)title y:(CGFloat)y width:(CGFloat)width min:(float)mn max:(float)mx value:(float)value action:(SEL)action {
+    UISlider* slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 100, 31)];
     slider.minimumValue = mn;
     slider.maximumValue = mx;
     slider.value = value;
     [slider addTarget:self action:action forControlEvents:UIControlEventValueChanged];
-    [container addSubview:[self rowWithTitle:title control:slider y:y]];
+    [container addSubview:[self makeRowWithTitle:title control:slider y:y width:width]];
     return slider;
 }
 
 - (void)buildPanelInView:(UIView*)root {
-    CGFloat height = 340.0f;
-    self.panel = [[UIView alloc] initWithFrame:CGRectMake(18.0f, 176.0f, 280.0f, height)];
-    self.panel.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.78f];
-    self.panel.layer.cornerRadius = 12.0f;
+    CGRect screen = self.espWindow.bounds;
+    CGFloat width = fminf(340.0f, screen.size.width * 0.58f);
+    CGFloat rows = 8.0f;
+    CGFloat height = 48.0f + rows * kRowGap + 6.0f;
+
+    self.panel = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, height)];
+    self.panel.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent(0.82f)];
+    self.panel.layer.cornerRadius = 14.0f;
     self.panel.layer.borderWidth = 1.0f;
     self.panel.layer.borderColor = [[UIColor colorWithRed:0.25f green:1.0f blue:0.35f alpha:0.6f] CGColor];
-    self.panel.hidden = YES;
 
-    UILabel* title = [[UILabel alloc] initWithFrame:CGRectMake(12.0f, 8.0f, 256.0f, 26.0f)];
-    title.text = @"BENCH";
-    title.textColor = [UIColor colorWithRed:0.25f green:1.0f blue:0.35f alpha:1.0f];
-    title.font = [UIFont boldSystemFontOfSize:16.0f];
-    [self.panel addSubview:title];
+    self.header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, 44.0f)];
+    self.header.backgroundColor = [UIColor clearColor];
+    [self.panel addSubview:self.header];
 
-    CGFloat y = 40.0f;
-    [self addSwitchTo:self.panel title:@"ESP" y:y value:bench::gSettings.espEnabled action:@selector(espChanged:)]; y += 38.0f;
-    [self addSwitchTo:self.panel title:@"Boxes" y:y value:bench::gSettings.espBox action:@selector(boxChanged:)]; y += 38.0f;
-    [self addSwitchTo:self.panel title:@"Skeleton" y:y value:bench::gSettings.espSkeleton action:@selector(skeletonChanged:)]; y += 38.0f;
-    [self addSwitchTo:self.panel title:@"Distance" y:y value:bench::gSettings.espDistance action:@selector(distanceChanged:)]; y += 38.0f;
-    [self addSwitchTo:self.panel title:@"Aimbot" y:y value:bench::gSettings.aimEnabled action:@selector(aimChanged:)]; y += 38.0f;
-    [self addSliderTo:self.panel title:@"FOV" y:y min:20.0f max:600.0f value:bench::gSettings.aimFov action:@selector(fovChanged:)]; y += 38.0f;
-    [self addSliderTo:self.panel title:@"Smooth" y:y min:0.05f max:1.0f value:bench::gSettings.aimStrength action:@selector(strengthChanged:)]; y += 38.0f;
-    [self addSliderTo:self.panel title:@"Range" y:y min:20.0f max:600.0f value:bench::gSettings.espMaxDistance action:@selector(rangeChanged:)];
+    self.headerLabel = [[UILabel alloc] initWithFrame:CGRectMake(14.0f, 6.0f, width - 28.0f, 24.0f)];
+    self.headerLabel.text = @"BENCH  ·  tap to close";
+    self.headerLabel.textColor = [UIColor colorWithRed:0.25f green:1.0f blue:0.35f alpha:1.0f];
+    self.headerLabel.font = [UIFont boldSystemFontOfSize:15.0f];
+    [self.header addSubview:self.headerLabel];
+
+    UITapGestureRecognizer* headerTap =
+        [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(closeMenu)];
+    [self.header addGestureRecognizer:headerTap];
+    UIPanGestureRecognizer* headerPan =
+        [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleHeaderPan:)];
+    [self.header addGestureRecognizer:headerPan];
+
+    CGFloat rowWidth = width - 16.0f;
+    CGFloat y = 46.0f;
+    [self addSwitchTo:self.panel title:@"ESP" y:y width:rowWidth value:bench::gSettings.espEnabled action:@selector(espChanged:)]; y += kRowGap;
+    [self addSwitchTo:self.panel title:@"Boxes" y:y width:rowWidth value:bench::gSettings.espBox action:@selector(boxChanged:)]; y += kRowGap;
+    [self addSwitchTo:self.panel title:@"Skeleton" y:y width:rowWidth value:bench::gSettings.espSkeleton action:@selector(skeletonChanged:)]; y += kRowGap;
+    [self addSwitchTo:self.panel title:@"Distance" y:y width:rowWidth value:bench::gSettings.espDistance action:@selector(distanceChanged:)]; y += kRowGap;
+    [self addSwitchTo:self.panel title:@"Aimbot" y:y width:rowWidth value:bench::gSettings.aimEnabled action:@selector(aimChanged:)]; y += kRowGap;
+    [self addSliderTo:self.panel title:@"FOV" y:y width:rowWidth min:20.0f max:600.0f value:bench::gSettings.aimFov action:@selector(fovChanged:)]; y += kRowGap;
+    [self addSliderTo:self.panel title:@"Smooth" y:y width:rowWidth min:0.05f max:1.0f value:bench::gSettings.aimStrength action:@selector(strengthChanged:)]; y += kRowGap;
+    [self addSliderTo:self.panel title:@"Range" y:y width:rowWidth min:20.0f max:600.0f value:bench::gSettings.espMaxDistance action:@selector(rangeChanged:)];
 
     [root addSubview:self.panel];
 }
 
 - (void)tick {
+    CGRect bounds = self.espWindow.bounds;
+    self.espView.frame = bounds;
     CGFloat scale = [UIScreen mainScreen].scale;
-    CGRect bounds = self.window.bounds;
     Game::shared().setScreenSize(bounds.size.width * scale, bounds.size.height * scale);
 
     Game& game = Game::shared();
