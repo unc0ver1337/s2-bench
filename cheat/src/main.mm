@@ -2,6 +2,10 @@
 #import <Foundation/Foundation.h>
 #import <dlfcn.h>
 #import <unistd.h>
+#import <fcntl.h>
+#import <signal.h>
+#import <string.h>
+#import <stdlib.h>
 
 #include "game.h"
 #include "log.h"
@@ -13,6 +17,9 @@ extern "C" int benchUIStarted(void);
 namespace {
 
 constexpr int kMaxAttempts = 240;  // 0.25 s apart, one minute of patience
+constexpr int kMaxBeats = 60;      // 10 s apart, ten minutes of heartbeat
+
+int gCrashFd = -1;
 
 void logInstallFacts() {
     NSBundle* bundle = [NSBundle mainBundle];
@@ -38,11 +45,43 @@ void logInstallFacts() {
                  status);
 }
 
+void installCrashHandler() {
+    const char* home = getenv("HOME");
+    if (!home || !home[0]) return;
+    char path[512];
+    snprintf(path, sizeof(path), "%s/Documents/bench.log", home);
+    gCrashFd = open(path, O_WRONLY | O_APPEND | O_CREAT, 0644);
+    if (gCrashFd < 0) return;
+
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = [](int sig) {
+        const char prefix[] = "crash: signal 00\n";
+        char buffer[sizeof(prefix)];
+        memcpy(buffer, prefix, sizeof(prefix));
+        buffer[sizeof(prefix) - 4] = static_cast<char>('0' + (sig / 10) % 10);
+        buffer[sizeof(prefix) - 3] = static_cast<char>('0' + sig % 10);
+        if (gCrashFd >= 0) {
+            ssize_t ignored = write(gCrashFd, buffer, sizeof(buffer) - 1);
+            (void)ignored;
+        }
+        signal(sig, SIG_DFL);
+        raise(sig);
+    };
+    sigemptyset(&action.sa_mask);
+    action.sa_flags = SA_RESETHAND;
+
+    const int signals[] = {SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE, SIGTRAP};
+    for (int sig : signals) sigaction(sig, &action, nullptr);
+}
+
 }  // namespace
 
 @interface BenchBootstrap : NSObject
 @property(nonatomic, strong) NSTimer* timer;
+@property(nonatomic, strong) NSTimer* heartbeat;
 @property(nonatomic, assign) int attempts;
+@property(nonatomic, assign) int beats;
 @end
 
 @implementation BenchBootstrap
@@ -55,6 +94,7 @@ void logInstallFacts() {
 }
 
 - (void)schedule {
+    [self startHeartbeat];
     if (self.timer) return;
     bench::trace("boot: scheduling ui start");
     self.timer = [NSTimer scheduledTimerWithTimeInterval:0.25
@@ -62,6 +102,26 @@ void logInstallFacts() {
                                                 selector:@selector(attempt:)
                                                 userInfo:nil
                                                  repeats:YES];
+}
+
+- (void)startHeartbeat {
+    if (self.heartbeat) return;
+    self.heartbeat = [NSTimer scheduledTimerWithTimeInterval:10.0
+                                                      target:self
+                                                    selector:@selector(beat:)
+                                                    userInfo:nil
+                                                     repeats:YES];
+}
+
+- (void)beat:(NSTimer*)timer {
+    (void)timer;
+    if (++self.beats > kMaxBeats) {
+        [self.heartbeat invalidate];
+        self.heartbeat = nil;
+        return;
+    }
+    UIApplication* app = [UIApplication sharedApplication];
+    bench::trace("beat %d state=%ld", self.beats, app ? (long)app.applicationState : -1L);
 }
 
 - (void)attempt:(NSTimer*)timer {
@@ -93,21 +153,37 @@ __attribute__((constructor)) static void benchLoad(void) {
     // Runs before il2cpp initializes, which is exactly when the codegen pointer
     // table has to be replaced: class init copies the entry into its vtable.
     bool hooks = bench::Game::shared().installHooks();
-    bench::trace("bench b19 loaded image=%p hooks=%d", reinterpret_cast<void*>(bench::gImageBase), hooks ? 1 : 0);
+    bench::trace("bench b20 loaded image=%p hooks=%d", reinterpret_cast<void*>(bench::gImageBase), hooks ? 1 : 0);
     logInstallFacts();
+    installCrashHandler();
 
     dispatch_async(dispatch_get_main_queue(), ^{
         @autoreleasepool {
             [[BenchBootstrap shared] schedule];
-            [[NSNotificationCenter defaultCenter]
-                addObserverForName:UIApplicationDidBecomeActiveNotification
-                            object:nil
-                             queue:[NSOperationQueue mainQueue]
-                        usingBlock:^(NSNotification* note) {
-                            (void)note;
-                            [[BenchBootstrap shared] schedule];
-                            benchStartUI();
-                        }];
+            NSNotificationCenter* center = [NSNotificationCenter defaultCenter];
+            [center addObserverForName:UIApplicationDidBecomeActiveNotification
+                                object:nil
+                                 queue:[NSOperationQueue mainQueue]
+                            usingBlock:^(NSNotification* note) {
+                                (void)note;
+                                bench::trace("life: became active");
+                                [[BenchBootstrap shared] schedule];
+                                benchStartUI();
+                            }];
+            [center addObserverForName:UIApplicationDidEnterBackgroundNotification
+                                object:nil
+                                 queue:[NSOperationQueue mainQueue]
+                            usingBlock:^(NSNotification* note) {
+                                (void)note;
+                                bench::trace("life: entered background");
+                            }];
+            [center addObserverForName:UIApplicationWillTerminateNotification
+                                object:nil
+                                 queue:[NSOperationQueue mainQueue]
+                            usingBlock:^(NSNotification* note) {
+                                (void)note;
+                                bench::trace("life: terminating");
+                            }];
         }
     });
 }

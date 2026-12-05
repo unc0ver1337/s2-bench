@@ -4,6 +4,8 @@
 #import <string.h>
 
 #include "log.h"
+#include "pointer_patch.h"
+#include "runtime.h"
 
 // Warden reports through UADQ* ObjC providers. This file does two jobs:
 //
@@ -98,6 +100,33 @@ void logReport(id report) {
 
 void (*gOriginalAssess)(id, SEL, id) = nullptr;
 id (*gOriginalJSON)(id, SEL, NSError**) = nullptr;
+void (*gOriginalTimedAssess)(id, SEL, double, id) = nullptr;
+unsigned long long (*gOriginalFlags)(id, SEL, double) = nullptr;
+void (*gOriginalStore)(id, SEL, id) = nullptr;
+
+void benchTimedAssess(id self, SEL _cmd, double timeout, id completion) {
+    if (!gOriginalTimedAssess) return;
+    id copied = [completion copy];
+    void (^wrapped)(id) = ^(id report) {
+        logReport(report);
+        if (copied) ((void (^)(id))copied)(report);
+    };
+    gOriginalTimedAssess(self, _cmd, timeout, wrapped);
+}
+
+unsigned long long benchFlags(id self, SEL _cmd, double timeout) {
+    unsigned long long value = gOriginalFlags ? gOriginalFlags(self, _cmd, timeout) : 0;
+    bench::trace("warden: getFlagsWithTimeout=0x%llx", value);
+    return value;
+}
+
+void benchStoreSession(id self, SEL _cmd, id session) {
+    id requestId = [session respondsToSelector:sel_registerName("requestId")]
+                       ? [session valueForKey:@"requestId"] : nil;
+    bench::trace("warden: storeSession requestId=%s",
+                 requestId ? [[requestId description] UTF8String] : "?");
+    if (gOriginalStore) gOriginalStore(self, _cmd, session);
+}
 
 void benchAssess(id self, SEL _cmd, id completion) {
     if (!gOriginalAssess) return;
@@ -130,6 +159,26 @@ void installReportCapture() {
             gOriginalAssess = reinterpret_cast<void (*)(id, SEL, id)>(method_getImplementation(method));
             method_setImplementation(method, reinterpret_cast<IMP>(&benchAssess));
         }
+
+        Method timed = class_getInstanceMethod(assessor, sel_registerName("assessWithTimeout:completion:"));
+        if (timed) {
+            const char* encoding = method_getTypeEncoding(timed);
+            bench::trace("warden: timed assess encoding %s", encoding ? encoding : "?");
+            if (encoding && encoding[0] == 'v') {
+                gOriginalTimedAssess = reinterpret_cast<void (*)(id, SEL, double, id)>(method_getImplementation(timed));
+                method_setImplementation(timed, reinterpret_cast<IMP>(&benchTimedAssess));
+            }
+        }
+
+        Method flags = class_getInstanceMethod(assessor, sel_registerName("getFlagsWithTimeout:"));
+        if (flags) {
+            const char* encoding = method_getTypeEncoding(flags);
+            bench::trace("warden: getFlags encoding %s", encoding ? encoding : "?");
+            if (encoding && (encoding[0] == 'Q' || encoding[0] == 'q')) {
+                gOriginalFlags = reinterpret_cast<unsigned long long (*)(id, SEL, double)>(method_getImplementation(flags));
+                method_setImplementation(flags, reinterpret_cast<IMP>(&benchFlags));
+            }
+        }
     }
 
     Class report = objc_lookUpClass("UADQIntegrityReport");
@@ -142,6 +191,75 @@ void installReportCapture() {
         }
     }
 }
+
+void installSessionCapture() {
+    Class store = objc_lookUpClass("UADQSessionStore");
+    if (!store) {
+        bench::trace("warden: no session store");
+        return;
+    }
+    Method storeMethod = class_getInstanceMethod(store, sel_registerName("storeSession:"));
+    if (storeMethod) {
+        gOriginalStore = reinterpret_cast<void (*)(id, SEL, id)>(method_getImplementation(storeMethod));
+        method_setImplementation(storeMethod, reinterpret_cast<IMP>(&benchStoreSession));
+        bench::trace("warden: session store capture on");
+    }
+}
+
+}  // namespace
+
+// ---- managed facade: Axlebolt.Warden.IOS.Instance ----
+// Get() and Get(string,string) return Task<byte[]>; they are called by the
+// game right before a warden envelope is attached to a request. Logging them
+// tells us whether Warden is invoked at all on this account.
+
+extern "C" void* benchWardenGet(void* self, void* methodInfo) {
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        bench::trace("warden: managed Get() called");
+    }
+    return bench::gWardenGetOriginal ? bench::gWardenGetOriginal(self, methodInfo) : nullptr;
+}
+
+extern "C" void* benchWardenGetWithArgs(void* self, void* arg1, void* arg2, void* methodInfo) {
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        bench::trace("warden: managed Get(string,string) called");
+    }
+    return bench::gWardenGetArgsOriginal ? bench::gWardenGetArgsOriginal(self, arg1, arg2, methodInfo) : nullptr;
+}
+
+namespace {
+
+void installManagedCapture() {
+    if (!bench::gImageBase && !bench::resolveGameSymbols()) {
+        bench::trace("warden: image base missing");
+        return;
+    }
+    void* original = nullptr;
+    int hits = bench::patchImagePointers("UnityFramework",
+                                         bench::gImageBase + bench::RVA_Warden_Get,
+                                         reinterpret_cast<void*>(&benchWardenGet),
+                                         &original,
+                                         4);
+    bench::gWardenGetOriginal = reinterpret_cast<bench::FnWardenGet>(original);
+    bench::trace("warden: managed Get slot hits=%d", hits);
+
+    void* originalArgs = nullptr;
+    int argsHits = bench::patchImagePointers("UnityFramework",
+                                             bench::gImageBase + bench::RVA_Warden_GetArgs,
+                                             reinterpret_cast<void*>(&benchWardenGetWithArgs),
+                                             &originalArgs,
+                                             4);
+    bench::gWardenGetArgsOriginal = reinterpret_cast<bench::FnWardenGetArgs>(originalArgs);
+    bench::trace("warden: managed GetArgs slot hits=%d", argsHits);
+}
+
+}  // namespace
+
+namespace {
 
 void logAvailability() {
     const char* providers[] = {
@@ -173,6 +291,8 @@ __attribute__((constructor)) static void benchWardenInit(void) {
     @autoreleasepool {
         maskLibraryScans();
         installReportCapture();
+        installSessionCapture();
+        installManagedCapture();
         logAvailability();
     }
 }

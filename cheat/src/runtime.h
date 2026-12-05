@@ -43,6 +43,10 @@ constexpr uintptr_t RVA_Camera_get_main             = 0x807F130;  // Camera* ()
 constexpr uintptr_t RVA_Camera_WorldToScreenPoint   = 0x807E9F8;  // Vec3 (Camera*, Vec3)
 constexpr uintptr_t RVA_AimingArea_hjms             = 0x374CE8C;  // void (AimingAreaComponent*, Vec2)
 
+// ---- Axlebolt.Warden.IOS.Instance (managed facade) ----
+constexpr uintptr_t RVA_Warden_Get                  = 0x38A0C28;  // Task<byte[]> Get()
+constexpr uintptr_t RVA_Warden_GetArgs              = 0x38A0D10;  // Task<byte[]> Get(string, string)
+
 // ---- field offsets ----
 constexpr uintptr_t OFF_Object_CachedPtr            = 0x10;  // UnityEngine.Object.m_CachedPtr
 constexpr uintptr_t OFF_CharacterBindings_Animator  = 0x30;
@@ -79,6 +83,8 @@ using FnGetPosition    = Vec3 (*)(void*);
 using FnGetMainCamera  = void* (*)();
 using FnWorldToScreen  = Vec3 (*)(void*, Vec3);
 using FnAim            = void (*)(void*, Vec2);
+using FnWardenGet      = void* (*)(void*, void*);
+using FnWardenGetArgs  = void* (*)(void*, void*, void*, void*);
 
 inline FnCtor          gCharacterBindingsCtor = nullptr;
 inline FnGetBone       gGetBoneTransform      = nullptr;
@@ -86,6 +92,8 @@ inline FnGetPosition   gGetPosition           = nullptr;
 inline FnGetMainCamera gGetMainCamera         = nullptr;
 inline FnWorldToScreen gWorldToScreen         = nullptr;
 inline FnAim           gApplyAim              = nullptr;
+inline FnWardenGet     gWardenGetOriginal     = nullptr;
+inline FnWardenGetArgs gWardenGetArgsOriginal = nullptr;
 
 static inline bool resolveGameSymbols() {
     if (!gImageBase) gImageBase = findImageBase("UnityFramework");
