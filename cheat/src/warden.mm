@@ -161,7 +161,7 @@ void logAvailability() {
         id instance = [[cls alloc] init];
         BOOL available = NO;
         if ([instance respondsToSelector:sel_registerName("isAvailable")]) {
-            available = [instance isAvailable];
+            available = ((BOOL (*)(id, SEL))objc_msgSend)(instance, sel_registerName("isAvailable"));
         }
         bench::trace("warden: %s available=%d", name, available ? 1 : 0);
     }
