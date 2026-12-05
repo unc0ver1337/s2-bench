@@ -17,6 +17,7 @@
 #include <mach/mach.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
+#include <libkern/OSCacheControl.h>
 
 #include "log.h"
 
@@ -80,7 +81,7 @@ inline bool writePointer(uintptr_t slot, void* value, int restoreProt) {
         return false;
     }
     *reinterpret_cast<void**>(slot) = value;
-    __builtin___clear_cache(reinterpret_cast<char*>(slot), reinterpret_cast<char*>(slot) + sizeof(void*));
+    sys_icache_invalidate(reinterpret_cast<void*>(slot), sizeof(void*));
     if (mprotect(reinterpret_cast<void*>(page), length, restoreProt) != 0) {
         trace("patch: mprotect restore failed at %p errno=%d", reinterpret_cast<void*>(slot), errno);
     }
