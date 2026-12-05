@@ -3,6 +3,7 @@
 #import <objc/runtime.h>
 
 #include "game.h"
+#include "log.h"
 #include "settings.h"
 
 using bench::Game;
@@ -161,6 +162,34 @@ static const CGFloat kButtonSize = 46.0f;
 static const CGFloat kRowHeight = 34.0f;
 static const CGFloat kRowGap = 36.0f;
 
+// The overlay windows are ours alone; nothing inside the game has any business
+// enumerating them, so [UIApplication windows] answers without them.
+static UIWindow* gESPWindow = nil;
+static UIWindow* gControlWindow = nil;
+static NSArray* (*gOriginalWindowsIMP)(id, SEL) = nullptr;
+
+static NSArray* benchWindows(id self, SEL _cmd) {
+    NSArray* all = gOriginalWindowsIMP ? gOriginalWindowsIMP(self, _cmd) : nil;
+    if (!all) return all;
+    NSMutableArray* visible = [NSMutableArray arrayWithCapacity:all.count];
+    for (id window in all) {
+        if (window == gESPWindow || window == gControlWindow) continue;
+        [visible addObject:window];
+    }
+    return visible;
+}
+
+static void hideOverlayWindowsFromEnumeration(void) {
+    if (gOriginalWindowsIMP) return;
+    Class appClass = objc_lookUpClass("UIApplication");
+    if (!appClass) return;
+    Method method = class_getInstanceMethod(appClass, @selector(windows));
+    if (!method) return;
+    gOriginalWindowsIMP = reinterpret_cast<NSArray* (*)(id, SEL)>(method_getImplementation(method));
+    method_setImplementation(method, reinterpret_cast<IMP>(&benchWindows));
+    bench::trace("ui: windows enumeration filtered");
+}
+
 @interface BenchUI : NSObject
 @property(nonatomic, strong) UIWindow* espWindow;
 @property(nonatomic, strong) UIWindow* controlWindow;
@@ -172,9 +201,11 @@ static const CGFloat kRowGap = 36.0f;
 @property(nonatomic, strong) UILabel* headerLabel;
 @property(nonatomic, strong) CADisplayLink* link;
 @property(nonatomic, assign) BOOL menuOpen;
+@property(nonatomic, assign) BOOL didStart;
 @property(nonatomic, assign) CGPoint buttonCenter;
 @property(nonatomic, assign) CGPoint dragStartOrigin;
 @property(nonatomic, assign) CGPoint dragStartCenter;
+- (void)restoreGameKeyWindow;
 @end
 
 @implementation BenchUI
@@ -186,15 +217,45 @@ static const CGFloat kRowGap = 36.0f;
     return instance;
 }
 
-- (void)start {
-    if (self.espWindow) return;
+- (UIWindowScene*)activeWindowScene {
+    if (@available(iOS 13.0, *)) {
+        UIApplication* app = [UIApplication sharedApplication];
+        UIWindowScene* fallback = nil;
+        for (UIScene* scene in app.connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            UIWindowScene* windowScene = (UIWindowScene*)scene;
+            if (!fallback) fallback = windowScene;
+            if (windowScene.activationState == UISceneActivationStateForegroundActive) return windowScene;
+        }
+        return fallback;
+    }
+    return nil;
+}
+
+- (BOOL)start {
+    if (self.didStart) return YES;
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self start]; });
+        return YES;
+    }
+
+    UIApplication* app = [UIApplication sharedApplication];
+    if (!app) {
+        bench::trace("ui: no UIApplication yet");
+        return NO;
+    }
+
+    self.didStart = YES;
+
+    UIWindowScene* scene = [self activeWindowScene];
     UIScreen* screen = [UIScreen mainScreen];
     CGRect bounds = screen.bounds;
     if (bounds.size.width < bounds.size.height) {
         bounds = CGRectMake(bounds.origin.x, bounds.origin.y, bounds.size.height, bounds.size.width);
     }
 
-    self.espWindow = [[UIWindow alloc] initWithFrame:bounds];
+    self.espWindow = scene ? [[UIWindow alloc] initWithWindowScene:scene] : [[UIWindow alloc] initWithFrame:bounds];
+    self.espWindow.frame = bounds;
     self.espWindow.windowLevel = UIWindowLevelAlert + 40.0f;
     self.espWindow.backgroundColor = [UIColor clearColor];
     self.espWindow.userInteractionEnabled = NO;
@@ -202,7 +263,9 @@ static const CGFloat kRowGap = 36.0f;
     self.espView = [[BenchESPView alloc] initWithFrame:self.espWindow.bounds];
     [self.espWindow.rootViewController.view addSubview:self.espView];
 
-    self.controlWindow = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, kButtonSize, kButtonSize)];
+    self.controlWindow = scene ? [[UIWindow alloc] initWithWindowScene:scene]
+                               : [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, kButtonSize, kButtonSize)];
+    self.controlWindow.frame = CGRectMake(0, 0, kButtonSize, kButtonSize);
     self.controlWindow.windowLevel = UIWindowLevelAlert + 41.0f;
     self.controlWindow.backgroundColor = [UIColor clearColor];
     self.controlWindow.rootViewController = [[BenchViewController alloc] init];
@@ -232,30 +295,53 @@ static const CGFloat kRowGap = 36.0f;
     [self buildPanelInView:controlRoot];
     self.panel.hidden = YES;
 
-    self.espWindow.hidden = NO;
-    self.controlWindow.hidden = NO;
+    gESPWindow = self.espWindow;
+    gControlWindow = self.controlWindow;
 
-    for (UIWindow* window in [UIApplication sharedApplication].windows) {
-        if (window != self.espWindow && window != self.controlWindow) {
-            [window makeKeyWindow];
-            break;
-        }
-    }
+    self.espWindow.hidden = NO;
+    [self.controlWindow makeKeyAndVisible];
+    NSUInteger windowCount = [app windows].count;
+    hideOverlayWindowsFromEnumeration();
+
+    // Hand key status back to the game so its own keyboard and input paths keep working.
+    [self restoreGameKeyWindow];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ [self restoreGameKeyWindow]; });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ [self restoreGameKeyWindow]; });
 
     self.buttonCenter = CGPointMake(bounds.size.width * 0.5f, 64.0f);
     [self layoutButton];
 
     if (@available(iOS 16.0, *)) {
-        UIWindowScene* scene = (UIWindowScene*)self.espWindow.windowScene;
         if (scene) {
             UIWindowSceneGeometryPreferencesIOS* preferences =
                 [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:UIInterfaceOrientationMaskLandscape];
-            [scene requestGeometryUpdateWithPreferences:preferences errorHandler:nil];
+            [scene requestGeometryUpdateWithPreferences:preferences errorHandler:^(NSError* error) {
+                bench::trace("ui: geometry %s", error ? error.localizedDescription.UTF8String : "ok");
+            }];
         }
     }
 
     self.link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick)];
     [self.link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+
+    bench::trace("ui: started scene=%d bounds=%.0fx%.0f state=%ld windows=%lu",
+                scene ? 1 : 0, bounds.size.width, bounds.size.height,
+                (long)app.applicationState, (unsigned long)windowCount);
+    return YES;
+}
+
+- (void)restoreGameKeyWindow {
+    UIApplication* app = [UIApplication sharedApplication];
+    for (UIWindow* window in [app windows]) {
+        if (window == self.espWindow || window == self.controlWindow) continue;
+        if (window.hidden) continue;
+        if (window.windowLevel <= UIWindowLevelNormal) {
+            [window makeKeyWindow];
+            return;
+        }
+    }
 }
 
 - (void)layoutButton {
@@ -284,6 +370,7 @@ static const CGFloat kRowGap = 36.0f;
 - (void)openMenu {
     if (self.menuOpen) return;
     self.menuOpen = YES;
+    self.button.hidden = YES;
     self.panel.hidden = NO;
     [self layoutPanelCentered];
     self.controlWindow.frame = self.panel.frame;
@@ -294,6 +381,7 @@ static const CGFloat kRowGap = 36.0f;
     if (!self.menuOpen) return;
     self.menuOpen = NO;
     self.panel.hidden = YES;
+    self.button.hidden = NO;
     [self layoutButton];
 }
 
@@ -421,4 +509,8 @@ static const CGFloat kRowGap = 36.0f;
 
 extern "C" void benchStartUI(void) {
     [[BenchUI shared] start];
+}
+
+extern "C" int benchUIStarted(void) {
+    return [BenchUI shared].didStart ? 1 : 0;
 }

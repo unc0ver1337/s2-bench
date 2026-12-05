@@ -1,5 +1,5 @@
 #include "game.h"
-#include "hook.h"
+#include "pointer_patch.h"
 
 #include <string.h>
 
@@ -12,8 +12,6 @@ namespace {
 
 FnCtor gOriginalCtor = nullptr;
 FnAim gOriginalAim = nullptr;
-void* gCtorTrampoline = nullptr;
-void* gAimTrampoline = nullptr;
 
 bool gHooksInstalled = false;
 
@@ -26,22 +24,39 @@ Game& Game::shared() {
 
 bool Game::installHooks() {
     if (gHooksInstalled) return true;
-    if (!resolveGameSymbols()) return false;
-
-    if (!installHook(reinterpret_cast<void*>(atRVA(RVA_CharacterBindings_ctor)),
-                     reinterpret_cast<void*>(&benchCharacterCtor),
-                     &gCtorTrampoline)) {
+    if (!resolveGameSymbols()) {
+        bench::trace("hooks: image base unresolved");
         return false;
     }
-    gOriginalCtor = reinterpret_cast<FnCtor>(gCtorTrampoline);
 
-    if (!installHook(reinterpret_cast<void*>(atRVA(RVA_AimingArea_hjms)),
-                     reinterpret_cast<void*>(&benchAimDelta),
-                     &gAimTrampoline)) {
+    void* originalCtor = nullptr;
+    int ctorHits = patchImagePointers(
+        "UnityFramework",
+        gImageBase + RVA_CharacterBindings_ctor,
+        reinterpret_cast<void*>(&benchCharacterCtor),
+        &originalCtor,
+        8);
+    if (ctorHits == 0) {
+        bench::trace("hooks: CharacterBindings..ctor slot missing");
         return false;
     }
-    gOriginalAim = reinterpret_cast<FnAim>(gAimTrampoline);
+    gOriginalCtor = reinterpret_cast<FnCtor>(originalCtor);
 
+    void* originalAim = nullptr;
+    int aimHits = patchImagePointers(
+        "UnityFramework",
+        gImageBase + RVA_AimingArea_hjms,
+        reinterpret_cast<void*>(&benchAimDelta),
+        &originalAim,
+        8);
+    if (aimHits == 0) {
+        bench::trace("hooks: AimingAreaComponent.hjms slot missing");
+        return false;
+    }
+    gApplyAim = reinterpret_cast<FnAim>(originalAim);
+
+    bench::trace("hooks: installed ctor=%d aim=%d base=%p",
+                ctorHits, aimHits, reinterpret_cast<void*>(gImageBase));
     gHooksInstalled = true;
     return true;
 }
@@ -212,11 +227,21 @@ void Game::updateAim() {
 
 // ---- hook bodies: plain C linkage, exact ARM64 signatures ----
 extern "C" void benchCharacterCtor(void* self, void* methodInfo) {
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        bench::trace("hook: first CharacterBindings..ctor %p", self);
+    }
     bench::gOriginalCtor(self, methodInfo);
     bench::Game::shared().addBinding(self);
 }
 
 extern "C" void benchAimDelta(void* self, bench::Vec2 delta) {
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        bench::trace("hook: first AimingAreaComponent.hjms %p", self);
+    }
     bench::Game::shared().noteAimInstance(self);
     bench::gOriginalAim(self, delta);
 }
