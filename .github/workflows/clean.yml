@@ -1,0 +1,71 @@
+name: clean
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/clean.yml'
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download source IPA parts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p input
+          gh release download source-ipa --dir input --clobber
+          ls -la input
+          cat input/source.ipa.part* > input/source.ipa
+          ls -l input/source.ipa
+          shasum -a 256 input/source.ipa | tee input/source.sha256
+
+      - name: Install ldid
+        run: |
+          set -euo pipefail
+          brew install ldid || true
+
+      - name: Unpack and sign untouched
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          ditto -x -k input/source.ipa work
+          APP="$(find work/Payload -maxdepth 1 -name '*.app' | head -n 1)"
+          echo "APP=$APP" >> "$GITHUB_ENV"
+          FW="$APP/Frameworks/UnityFramework.framework/UnityFramework"
+          otool -L "$FW" | grep -c libbench || true
+          if command -v ldid >/dev/null 2>&1; then
+            ldid -S "$FW"
+            ldid -S "$APP/$(basename "$APP" .app)"
+          fi
+          codesign -f -s - --timestamp=none "$FW"
+          codesign -f -s - --timestamp=none "$APP"
+          codesign --verify --verbose=2 "$APP" || true
+
+      - name: Package IPA
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          NAME="Standoff2_1.1.0_clean.ipa"
+          (cd work && zip -qry "../output/$NAME" Payload)
+          ls -l "output/$NAME"
+          shasum -a 256 "output/$NAME" | tee "output/$NAME.sha256"
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd output
+          TAG="clean-ipa"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title "Clean source IPA" --notes "Untouched 1.1.0 build, re-signed only." --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" ./* --clobber --repo "$GITHUB_REPOSITORY"
+          echo "release=$TAG" >> "$GITHUB_STEP_SUMMARY"
