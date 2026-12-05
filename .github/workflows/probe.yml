@@ -1,0 +1,17 @@
+name: probe
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "linux ok"
+
+  mac:
+    runs-on: macos-14
+    steps:
+      - run: echo "mac ok"
