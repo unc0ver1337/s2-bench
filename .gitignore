@@ -1,0 +1,9 @@
+work/
+build/
+output/
+input/
+*.ipa
+*.dylib
+*.zip
+*.o
+.DS_Store
