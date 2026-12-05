@@ -14,9 +14,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p src out
-          gh release download source-ipa --dir src --clobber
+          gh release download source-ipa --dir src --clobber --repo "$GITHUB_REPOSITORY"
           cat src/source.ipa.part* > src/source.ipa
-          gh release download bench-10 --dir out --clobber
+          gh release download bench-10 --dir out --clobber --repo "$GITHUB_REPOSITORY"
           ls -l src out
 
       - name: Compare archive inventories
