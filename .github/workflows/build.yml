@@ -47,9 +47,10 @@ jobs:
           ditto -x -k input/source.ipa work
           APP="$(find work/Payload -maxdepth 1 -name '*.app' | head -n 1)"
           echo "APP=$APP" >> "$GITHUB_ENV"
-          python3 -m pip install --quiet lief==0.15.1
+          python3 -m pip install --quiet --break-system-packages lief
           python3 tools/inject.py --app "$APP" --dylib cheat/build/libbench.dylib
           FW="$APP/Frameworks/UnityFramework.framework/UnityFramework"
+          otool -L "$FW" | grep libbench
           if command -v ldid >/dev/null 2>&1; then
             ldid -S "$APP/Frameworks/libbench.dylib"
             ldid -S "$FW"

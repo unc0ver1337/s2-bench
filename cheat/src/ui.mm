@@ -204,7 +204,6 @@ static UIColor* colorForDistance(float distance) {
     [self buildPanelInView:root];
 
     self.window.hidden = NO;
-    [self.window makeKeyAndVisible];
 
     self.link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick)];
     [self.link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];

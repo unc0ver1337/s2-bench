@@ -51,7 +51,18 @@ void Game::addBinding(void* bindings) {
     for (int i = 0; i < count_; ++i) {
         if (bindings_[i] == bindings) return;
     }
-    if (count_ >= kMaxPlayers) return;
+    if (count_ >= kMaxPlayers) {
+        // Drop characters from finished matches so a long session keeps registering new ones.
+        for (int i = count_ - 1; i >= 0; --i) {
+            if (!isAlive(bindings_[i])) {
+                --count_;
+                bindings_[i] = bindings_[count_];
+                memcpy(boneCache_[i], boneCache_[count_], sizeof(boneCache_[i]));
+                memset(boneCache_[count_], 0, sizeof(boneCache_[count_]));
+            }
+        }
+        if (count_ >= kMaxPlayers) return;
+    }
     int slot = count_;
     bindings_[slot] = bindings;
     memset(boneCache_[slot], 0, sizeof(boneCache_[slot]));
@@ -151,6 +162,10 @@ void Game::refresh() {
 void Game::updateAim() {
     if (!gSettings.aimEnabled) return;
     if (!aimInstance_ || !gApplyAim || !gWorldToScreen) return;
+    if (!isAlive(aimInstance_)) {
+        aimInstance_ = nullptr;
+        return;
+    }
     if (screenWidth_ <= 0.0f || screenHeight_ <= 0.0f) return;
 
     const Vec2 center = {screenWidth_ * 0.5f, screenHeight_ * 0.5f};
