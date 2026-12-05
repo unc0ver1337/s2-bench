@@ -1,5 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
+#import <dlfcn.h>
+#import <unistd.h>
 
 #include "game.h"
 #include "log.h"
@@ -11,6 +13,30 @@ extern "C" int benchUIStarted(void);
 namespace {
 
 constexpr int kMaxAttempts = 240;  // 0.25 s apart, one minute of patience
+
+void logInstallFacts() {
+    NSBundle* bundle = [NSBundle mainBundle];
+    NSString* identifier = [bundle bundleIdentifier];
+    NSString* version = [bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    NSString* build = [bundle objectForInfoDictionaryKey:@"CFBundleVersion"];
+    BOOL provision = [[NSFileManager defaultManager]
+        fileExistsAtPath:[bundle pathForResource:@"embedded" ofType:@"mobileprovision"]];
+    const char* dyldInsert = getenv("DYLD_INSERT_LIBRARIES");
+
+    typedef int (*CsopsFn)(pid_t, unsigned int, void*, size_t);
+    CsopsFn csops = reinterpret_cast<CsopsFn>(dlsym(RTLD_DEFAULT, "csops"));
+    uint32_t status = 0;
+    int rc = csops ? csops(getpid(), 0 /* CS_OPS_STATUS */, &status, sizeof(status)) : -1;
+
+    bench::trace("install: id=%s version=%s build=%s provision=%d dyld_insert=%s csops_rc=%d status=0x%x",
+                 identifier ? identifier.UTF8String : "?",
+                 version ? version.UTF8String : "?",
+                 build ? build.UTF8String : "?",
+                 provision ? 1 : 0,
+                 dyldInsert ? dyldInsert : "none",
+                 rc,
+                 status);
+}
 
 }  // namespace
 
@@ -67,7 +93,8 @@ __attribute__((constructor)) static void benchLoad(void) {
     // Runs before il2cpp initializes, which is exactly when the codegen pointer
     // table has to be replaced: class init copies the entry into its vtable.
     bool hooks = bench::Game::shared().installHooks();
-    bench::trace("bench b18 loaded image=%p hooks=%d", reinterpret_cast<void*>(bench::gImageBase), hooks ? 1 : 0);
+    bench::trace("bench b19 loaded image=%p hooks=%d", reinterpret_cast<void*>(bench::gImageBase), hooks ? 1 : 0);
+    logInstallFacts();
 
     dispatch_async(dispatch_get_main_queue(), ^{
         @autoreleasepool {
