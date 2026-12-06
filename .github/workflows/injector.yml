@@ -1,0 +1,79 @@
+name: injector
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'injector/**'
+      - 'cheat/**'
+      - '.github/workflows/injector.yml'
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Build cheat dylib
+        run: |
+          set -euo pipefail
+          chmod +x cheat/build.sh
+          bash cheat/build.sh
+          file cheat/build/libbench.dylib
+          otool -L cheat/build/libbench.dylib
+          xcrun size -m cheat/build/libbench.dylib | head -n 12
+
+      - name: Build injector app
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project injector/darksword-kexploit-fun.xcodeproj \
+            -scheme darksword-kexploit-fun \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ONLY_ACTIVE_ARCH=NO \
+            build
+
+      - name: Stage payload and package IPA
+        run: |
+          set -euo pipefail
+          APP="$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -n 1)"
+          test -n "$APP"
+          echo "app: $APP"
+          cp cheat/build/libbench.dylib "$APP/libbench.dylib"
+          file "$APP/libbench.dylib"
+          otool -L "$APP/libbench.dylib" | head -n 10
+
+          rm -rf out && mkdir -p out/Payload
+          cp -R "$APP" out/Payload/
+          NAME="BenchInjector.ipa"
+          (cd out && zip -qry "../$NAME" Payload)
+          shasum -a 256 "$NAME" | tee "$NAME.sha256"
+          ls -l "$NAME"
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="bench-injector-${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" \
+            --title "Bench injector ${GITHUB_RUN_NUMBER}" \
+            --notes "Standalone injector: kernel exploit, patch target csflags, dlopen libbench.dylib into the App Store Standoff 2 process. Settings live in the app and are pushed to the game container as bench.cfg." \
+            --repo "$GITHUB_REPOSITORY" || true
+          gh release upload "$TAG" BenchInjector.ipa BenchInjector.ipa.sha256 --clobber --repo "$GITHUB_REPOSITORY"
+          echo "release=$TAG" >> "$GITHUB_STEP_SUMMARY"

@@ -442,6 +442,7 @@ static void hideOverlayWindowsFromEnumeration(void) {
 }
 
 - (void)buildPanelInView:(UIView*)root {
+    bench::loadSettings();
     CGRect screen = self.espWindow.bounds;
     CGFloat width = fminf(340.0f, screen.size.width * 0.58f);
     CGFloat rows = 8.0f;
@@ -496,14 +497,14 @@ static void hideOverlayWindowsFromEnumeration(void) {
     [self.espView setNeedsDisplay];
 }
 
-- (void)espChanged:(UISwitch*)sender { bench::gSettings.espEnabled = sender.isOn; }
-- (void)boxChanged:(UISwitch*)sender { bench::gSettings.espBox = sender.isOn; }
-- (void)skeletonChanged:(UISwitch*)sender { bench::gSettings.espSkeleton = sender.isOn; }
-- (void)distanceChanged:(UISwitch*)sender { bench::gSettings.espDistance = sender.isOn; }
-- (void)aimChanged:(UISwitch*)sender { bench::gSettings.aimEnabled = sender.isOn; }
-- (void)fovChanged:(UISlider*)sender { bench::gSettings.aimFov = sender.value; }
-- (void)strengthChanged:(UISlider*)sender { bench::gSettings.aimStrength = sender.value; }
-- (void)rangeChanged:(UISlider*)sender { bench::gSettings.espMaxDistance = sender.value; }
+- (void)espChanged:(UISwitch*)sender { bench::gSettings.espEnabled = sender.isOn; bench::saveSettings(); }
+- (void)boxChanged:(UISwitch*)sender { bench::gSettings.espBox = sender.isOn; bench::saveSettings(); }
+- (void)skeletonChanged:(UISwitch*)sender { bench::gSettings.espSkeleton = sender.isOn; bench::saveSettings(); }
+- (void)distanceChanged:(UISwitch*)sender { bench::gSettings.espDistance = sender.isOn; bench::saveSettings(); }
+- (void)aimChanged:(UISwitch*)sender { bench::gSettings.aimEnabled = sender.isOn; bench::saveSettings(); }
+- (void)fovChanged:(UISlider*)sender { bench::gSettings.aimFov = sender.value; bench::saveSettings(); }
+- (void)strengthChanged:(UISlider*)sender { bench::gSettings.aimStrength = sender.value; bench::saveSettings(); }
+- (void)rangeChanged:(UISlider*)sender { bench::gSettings.espMaxDistance = sender.value; bench::saveSettings(); }
 
 @end
 

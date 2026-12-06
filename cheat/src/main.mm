@@ -21,36 +21,6 @@ constexpr int kMaxBeats = 60;      // 10 s apart, ten minutes of heartbeat
 
 int gCrashFd = -1;
 
-void logInstallFacts() {
-    NSBundle* bundle = [NSBundle mainBundle];
-    NSString* identifier = [bundle bundleIdentifier];
-    NSString* version = [bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
-    NSString* build = [bundle objectForInfoDictionaryKey:@"CFBundleVersion"];
-    BOOL provision = [[NSFileManager defaultManager]
-        fileExistsAtPath:[bundle pathForResource:@"embedded" ofType:@"mobileprovision"]];
-    const char* dyldInsert = getenv("DYLD_INSERT_LIBRARIES");
-
-    typedef int (*CsopsFn)(pid_t, unsigned int, void*, size_t);
-    CsopsFn csops = reinterpret_cast<CsopsFn>(dlsym(RTLD_DEFAULT, "csops"));
-    uint32_t status = 0;
-    int rc = csops ? csops(getpid(), 0 /* CS_OPS_STATUS */, &status, sizeof(status)) : -1;
-
-    bench::trace("install: id=%s version=%s build=%s provision=%d dyld_insert=%s csops_rc=%d status=0x%x",
-                 identifier ? identifier.UTF8String : "?",
-                 version ? version.UTF8String : "?",
-                 build ? build.UTF8String : "?",
-                 provision ? 1 : 0,
-                 dyldInsert ? dyldInsert : "none",
-                 rc,
-                 status);
-
-    // CS_OPS_TEAMID: the team id the kernel has for this code signature. A
-    // store copy answers AXLEBOLT's, a re-signed copy answers the signer's.
-    char team[64] = {0};
-    int teamRc = csops ? csops(getpid(), 10 /* CS_OPS_TEAMID */, team, sizeof(team) - 1) : -1;
-    bench::trace("install: teamid rc=%d value=%s", teamRc, teamRc == 0 ? team : "?");
-}
-
 void installCrashHandler() {
     const char* home = getenv("HOME");
     if (!home || !home[0]) return;
@@ -160,7 +130,6 @@ __attribute__((constructor)) static void benchLoad(void) {
     // table has to be replaced: class init copies the entry into its vtable.
     bool hooks = bench::Game::shared().installHooks();
     bench::trace("bench b24 loaded image=%p hooks=%d", reinterpret_cast<void*>(bench::gImageBase), hooks ? 1 : 0);
-    logInstallFacts();
     installCrashHandler();
 
     dispatch_async(dispatch_get_main_queue(), ^{
