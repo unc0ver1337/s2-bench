@@ -6,7 +6,6 @@ on:
     branches: [ main ]
     paths:
       - 'injector/**'
-      - 'cheat/**'
       - '.github/workflows/injector.yml'
 
 jobs:
@@ -24,40 +23,21 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
 
-      - name: Build cheat dylib
+      - name: Audit remote API symbols
         run: |
           set -euo pipefail
-          chmod +x cheat/build.sh
-          bash cheat/build.sh
-          file cheat/build/libbench.dylib
-          otool -L cheat/build/libbench.dylib
-          xcrun size -m cheat/build/libbench.dylib | head -n 12
-
-      - name: Ad-hoc sign the dylib
-        run: |
-          set -euo pipefail
-          brew install ldid >/dev/null 2>&1 || true
-          # An ad-hoc signature is not trusted by AMFI, but a Mach-O with no
-          # LC_CODE_SIGNATURE at all fails dyld's map check before AMFI is even
-          # consulted. The signature gives dlopen a well-formed blob to read.
-          ldid -S cheat/build/libbench.dylib
-          xcrun codesign -dvvv cheat/build/libbench.dylib 2>&1 | head -n 12 || true
-
-      - name: Audit remote-call symbols
-        run: |
-          set -euo pipefail
-  
-          # Every do_remote_call_stable() name has to resolve through dlsym in the
-          # target process. .tbd stubs list exports with a leading underscore, so
-          # match that form exactly and print where the hit came from.
+          # task_for_pid and the Mach VM calls are the whole engine: check that
+          # they are exported by the SDK stubs before spending a device test.
           SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
           echo "sdk: $SDK"
-          for sym in csops dlopen dlerror malloc memset pthread_exit thread_set_exception_ports sandbox_extension_issue_file dlsym; do
+          for sym in task_for_pid mach_vm_read_overwrite mach_vm_write mach_vm_protect \
+                     task_info proc_listallpids proc_pidpath \
+                     kexploit_opa334 patch_ucred_structure patch_sandbox_ext; do
             hit="$(grep -rlF "_$sym" "$SDK/usr/lib" 2>/dev/null | head -n 1 || true)"
             if [ -n "$hit" ]; then
-              echo "ok   _$sym  <- ${hit#$SDK/}"
+              echo "ok   _$sym"
             else
-              echo "miss _$sym"
+              echo "note _$sym is not an SDK stub (defined in this project or a private framework)"
             fi
           done
 
@@ -76,15 +56,13 @@ jobs:
             ONLY_ACTIVE_ARCH=NO \
             build
 
-      - name: Stage payload and package IPA
+      - name: Package IPA
         run: |
           set -euo pipefail
           APP="$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -n 1)"
           test -n "$APP"
           echo "app: $APP"
-          cp cheat/build/libbench.dylib "$APP/libbench.dylib"
-          file "$APP/libbench.dylib"
-          otool -L "$APP/libbench.dylib" | head -n 10
+          ls -la "$APP"
 
           rm -rf out && mkdir -p out/Payload
           cp -R "$APP" out/Payload/
@@ -101,7 +79,7 @@ jobs:
           TAG="bench-injector-${GITHUB_RUN_NUMBER}"
           gh release create "$TAG" \
             --title "Bench injector ${GITHUB_RUN_NUMBER}" \
-            --notes "Standalone injector: kernel exploit, patch target csflags, dlopen libbench.dylib into the App Store Standoff 2 process. Settings live in the app and are pushed to the game container as bench.cfg." \
+            --notes "External cheat build: one button (RUN EXPLOIT then RUN CHEAT), settings moved to their own screen, engine attaches to the running game through task_for_pid and Mach VM. No dylib, no dlopen, no page patching." \
             --repo "$GITHUB_REPOSITORY" || true
           gh release upload "$TAG" BenchInjector.ipa BenchInjector.ipa.sha256 --clobber --repo "$GITHUB_REPOSITORY"
           echo "release=$TAG" >> "$GITHUB_STEP_SUMMARY"
