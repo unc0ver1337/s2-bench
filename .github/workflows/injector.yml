@@ -59,6 +59,18 @@ jobs:
       - name: Build overlay dylib
         run: |
           set -euo pipefail
+          # SpringBoard on A18 is an arm64e process and dyld refuses an arm64
+          # slice with "incompatible architecture (have 'arm64', need 'arm64e')".
+          # Both slices are built and fused, so the image loads into SpringBoard
+          # and still loads into an arm64 host if anything else ever wants it.
+          xcrun --sdk iphoneos clang \
+            -arch arm64e \
+            -miphoneos-version-min=15.0 \
+            -dynamiclib -fobjc-arc -O2 \
+            -framework UIKit -framework Foundation -framework CoreGraphics \
+            -install_name @executable_path/../Frameworks/BenchOverlay.dylib \
+            injector/overlay/BenchOverlay.m \
+            -o injector/overlay/BenchOverlay.arm64e.dylib
           xcrun --sdk iphoneos clang \
             -arch arm64 \
             -miphoneos-version-min=15.0 \
@@ -66,8 +78,14 @@ jobs:
             -framework UIKit -framework Foundation -framework CoreGraphics \
             -install_name @executable_path/../Frameworks/BenchOverlay.dylib \
             injector/overlay/BenchOverlay.m \
-            -o injector/overlay/BenchOverlay.dylib
+            -o injector/overlay/BenchOverlay.arm64.dylib
+          xcrun lipo -create \
+            injector/overlay/BenchOverlay.arm64e.dylib \
+            injector/overlay/BenchOverlay.arm64.dylib \
+            -output injector/overlay/BenchOverlay.dylib
+          rm -f injector/overlay/BenchOverlay.arm64e.dylib injector/overlay/BenchOverlay.arm64.dylib
           ls -l injector/overlay/BenchOverlay.dylib
+          xcrun lipo -info injector/overlay/BenchOverlay.dylib
           xcrun --sdk iphoneos dwarfdump --uuid injector/overlay/BenchOverlay.dylib || true
 
       - name: Package IPA
