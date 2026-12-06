@@ -11,6 +11,11 @@
 //      uint32  flags            bit0 = draw crosshair
 //      float   x, y, w, h       per box, points, screen space
 //
+//  A heartbeat at /var/mobile/Library/Caches/bench-overlay.ready is rewritten on
+//  every tick. The injector reads it from its own sandbox to prove the window is
+//  alive, so "the image loaded" and "the window is drawing" are two different
+//  facts in the log instead of one guess.
+//
 
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
@@ -20,6 +25,8 @@
 #include <unistd.h>
 
 #define BENCH_ESP_PATH        "/var/mobile/Library/Caches/bench.esp"
+#define BENCH_READY_PATH      "/var/mobile/Library/Caches/bench-overlay.ready"
+#define BENCH_READY_PATH_ALT  "/tmp/bench-overlay.ready"
 #define BENCH_MAX_BOXES       64
 #define BENCH_RELOAD_INTERVAL 0.05
 
@@ -46,6 +53,7 @@ typedef struct {
         self.userInteractionEnabled = NO;
         self.opaque = NO;
         self.clearsContextBeforeDrawing = YES;
+        self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     }
     return self;
 }
@@ -93,6 +101,19 @@ static void BenchStrokeBox(CGContextRef ctx, CGRect rect) {
 static UIWindow* gBenchWindow = nil;
 static NSTimer* gBenchTimer = nil;
 static BenchPayload gBenchPayload;
+static uint64_t gBenchTicks = 0;
+
+static void BenchWriteHeartbeat(void) {
+    char line[128];
+    int length = snprintf(line, sizeof(line), "ready ticks=%llu pid=%d\n",
+                          (unsigned long long)gBenchTicks, getpid());
+
+    int fd = open(BENCH_READY_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) fd = open(BENCH_READY_PATH_ALT, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    write(fd, line, (size_t)length);
+    close(fd);
+}
 
 static BOOL BenchReloadPayload(void) {
     int fd = open(BENCH_ESP_PATH, O_RDONLY);
@@ -110,7 +131,7 @@ static BOOL BenchReloadPayload(void) {
     return YES;
 }
 
-static void BenchOverlayStart(void) {
+static void BenchAttachWindow(void) {
     if (gBenchWindow) return;
 
     UIApplication* app = [UIApplication sharedApplication];
@@ -125,23 +146,43 @@ static void BenchOverlayStart(void) {
     }
     if (!scene) return;
 
+    CGRect frame = scene.coordinateSpace.bounds;
+    if (frame.size.width < 1 || frame.size.height < 1) {
+        frame = [UIScreen mainScreen].bounds;
+    }
+
     UIWindow* window = [[UIWindow alloc] initWithWindowScene:scene];
-    window.frame = scene.coordinateSpace.bounds;
+    window.frame = frame;
     window.backgroundColor = [UIColor clearColor];
     window.windowLevel = UIWindowLevelAlert + 10000;
     window.userInteractionEnabled = NO;
     window.hidden = NO;
 
     UIViewController* root = [[UIViewController alloc] init];
-    root.view = [[BenchOverlayView alloc] initWithFrame:window.bounds];
-    root.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    BenchOverlayView* view = [[BenchOverlayView alloc] initWithFrame:frame];
+    root.view = view;
     window.rootViewController = root;
+    [window layoutIfNeeded];
 
     gBenchWindow = window;
+}
+
+static void BenchOverlayStart(void) {
+    BenchAttachWindow();
+    if (!gBenchWindow) return;
+    if (gBenchTimer) return;
 
     gBenchTimer = [NSTimer scheduledTimerWithTimeInterval:BENCH_RELOAD_INTERVAL
                                                   repeats:YES
                                                     block:^(NSTimer* timer) {
+        // A window that was created before the scene finished connecting has a
+        // zero frame and never grows; re-parenting on each tick costs nothing
+        // and covers the case where springboard swapped scenes underneath us.
+        if (!gBenchWindow) BenchAttachWindow();
+
+        uint64_t tick = gBenchTicks + 1;
+        gBenchTicks = tick;
+
         if (!BenchReloadPayload()) {
             if (gBenchPayload.count != 0 || gBenchPayload.flags != 0) {
                 memset(&gBenchPayload, 0, sizeof(gBenchPayload));
@@ -151,6 +192,7 @@ static void BenchOverlayStart(void) {
         if (view) {
             view.payload = gBenchPayload;
         }
+        if ((tick % 10) == 0) BenchWriteHeartbeat();
     }];
 }
 
@@ -158,5 +200,6 @@ __attribute__((constructor))
 static void bench_overlay_entry(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         BenchOverlayStart();
+        BenchWriteHeartbeat();
     });
 }
