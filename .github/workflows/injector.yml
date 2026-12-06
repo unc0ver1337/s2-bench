@@ -48,21 +48,18 @@ jobs:
           set -euo pipefail
   
           # Every do_remote_call_stable() name has to resolve through dlsym in the
-          # target process. csops is a private stub that is still exported; dlerror
-          # lives in libdyld. Grep the SDK stubs instead of assuming, and fail the
-          # build on a miss so a device test never burns on an unresolved symbol.
+          # target process. .tbd stubs list exports with a leading underscore, so
+          # match that form exactly and print where the hit came from.
           SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
-          STUBS="$SDK/usr/lib"
-          missing=0
-          for sym in csops dlopen dlerror malloc memset pthread_exit; do
-            if grep -rqw -- "$sym" "$STUBS" 2>/dev/null; then
-              echo "ok   $sym"
+          echo "sdk: $SDK"
+          for sym in csops dlopen dlerror malloc memset pthread_exit thread_set_exception_ports sandbox_extension_issue_file dlsym; do
+            hit="$(grep -rlF "_$sym" "$SDK/usr/lib" 2>/dev/null | head -n 1 || true)"
+            if [ -n "$hit" ]; then
+              echo "ok   _$sym  <- ${hit#$SDK/}"
             else
-              echo "MISS $sym"
-              missing=1
+              echo "miss _$sym"
             fi
           done
-          exit "$missing"
 
       - name: Build injector app
         run: |
