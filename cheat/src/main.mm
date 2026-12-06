@@ -18,6 +18,7 @@ namespace {
 
 constexpr int kMaxAttempts = 240;  // 0.25 s apart, one minute of patience
 constexpr int kMaxBeats = 60;      // 10 s apart, ten minutes of heartbeat
+constexpr int kMaxHookAttempts = 600;  // 50 ms apart, thirty seconds of hook retries
 
 int gCrashFd = -1;
 
@@ -52,6 +53,57 @@ void installCrashHandler() {
 }
 
 }  // namespace
+
+@interface BenchHooks : NSObject
+@property(nonatomic, strong) NSTimer* timer;
+@property(nonatomic, assign) int attempts;
+@end
+
+@implementation BenchHooks
+
++ (instancetype)shared {
+    static BenchHooks* instance = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ instance = [[BenchHooks alloc] init]; });
+    return instance;
+}
+
+// The dylib can land before UnityFramework is mapped, in which case the image
+// base does not resolve and the method-pointer slots are not there yet. Retry
+// on a short timer instead of giving up on the single most important step.
+- (void)schedule {
+    if (self.timer) return;
+    if ([self attemptOnce]) return;
+    self.timer = [NSTimer scheduledTimerWithTimeInterval:0.05
+                                                  target:self
+                                                selector:@selector(attempt:)
+                                                userInfo:nil
+                                                 repeats:YES];
+}
+
+- (bool)attemptOnce {
+    bool installed = bench::Game::shared().installHooks();
+    if (installed) {
+        bench::trace("hooks: landed after %d attempt(s)", self.attempts + 1);
+    }
+    return installed;
+}
+
+- (void)attempt:(NSTimer*)timer {
+    (void)timer;
+    if ([self attemptOnce]) {
+        [self.timer invalidate];
+        self.timer = nil;
+        return;
+    }
+    if (++self.attempts > kMaxHookAttempts) {
+        bench::trace("hooks: never landed after %d attempts", self.attempts);
+        [self.timer invalidate];
+        self.timer = nil;
+    }
+}
+
+@end
 
 @interface BenchBootstrap : NSObject
 @property(nonatomic, strong) NSTimer* timer;
@@ -126,14 +178,14 @@ void installCrashHandler() {
 @end
 
 __attribute__((constructor)) static void benchLoad(void) {
-    // Runs before il2cpp initializes, which is exactly when the codegen pointer
-    // table has to be replaced: class init copies the entry into its vtable.
-    bool hooks = bench::Game::shared().installHooks();
-    bench::trace("bench b24 loaded image=%p hooks=%d", reinterpret_cast<void*>(bench::gImageBase), hooks ? 1 : 0);
+    // Runs as early as the loader gets control, which is usually before il2cpp
+    // initialises. The hook install retries until UnityFramework appears.
     installCrashHandler();
 
     dispatch_async(dispatch_get_main_queue(), ^{
         @autoreleasepool {
+            bench::trace("bench loaded image=%p", reinterpret_cast<void*>(bench::gImageBase));
+            [[BenchHooks shared] schedule];
             [[BenchBootstrap shared] schedule];
             NSNotificationCenter* center = [NSNotificationCenter defaultCenter];
             [center addObserverForName:UIApplicationDidBecomeActiveNotification

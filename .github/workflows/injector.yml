@@ -33,6 +33,16 @@ jobs:
           otool -L cheat/build/libbench.dylib
           xcrun size -m cheat/build/libbench.dylib | head -n 12
 
+      - name: Ad-hoc sign the dylib
+        run: |
+          set -euo pipefail
+          brew install ldid >/dev/null 2>&1 || true
+          # An ad-hoc signature is not trusted by AMFI, but a Mach-O with no
+          # LC_CODE_SIGNATURE at all fails dyld's map check before AMFI is even
+          # consulted. The signature gives dlopen a well-formed blob to read.
+          ldid -S cheat/build/libbench.dylib
+          xcrun codesign -dvvv cheat/build/libbench.dylib 2>&1 | head -n 12 || true
+
       - name: Build injector app
         run: |
           set -euo pipefail
