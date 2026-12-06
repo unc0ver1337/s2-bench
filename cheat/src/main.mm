@@ -43,6 +43,12 @@ void logInstallFacts() {
                  dyldInsert ? dyldInsert : "none",
                  rc,
                  status);
+
+    // CS_OPS_TEAMID: the team id the kernel has for this code signature. A
+    // store copy answers AXLEBOLT's, a re-signed copy answers the signer's.
+    char team[64] = {0};
+    int teamRc = csops ? csops(getpid(), 10 /* CS_OPS_TEAMID */, team, sizeof(team) - 1) : -1;
+    bench::trace("install: teamid rc=%d value=%s", teamRc, teamRc == 0 ? team : "?");
 }
 
 void installCrashHandler() {
@@ -153,7 +159,7 @@ __attribute__((constructor)) static void benchLoad(void) {
     // Runs before il2cpp initializes, which is exactly when the codegen pointer
     // table has to be replaced: class init copies the entry into its vtable.
     bool hooks = bench::Game::shared().installHooks();
-    bench::trace("bench b22 loaded image=%p hooks=%d", reinterpret_cast<void*>(bench::gImageBase), hooks ? 1 : 0);
+    bench::trace("bench b23 loaded image=%p hooks=%d", reinterpret_cast<void*>(bench::gImageBase), hooks ? 1 : 0);
     logInstallFacts();
     installCrashHandler();
 

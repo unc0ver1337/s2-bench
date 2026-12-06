@@ -73,15 +73,50 @@ void benchGenerateAssertion(id self, SEL _cmd, NSString* keyId, NSData* hash, At
 
 BOOL benchIsSupported(id self, SEL _cmd) {
     BOOL value = gOriginalIsSupported ? gOriginalIsSupported(self, _cmd) : NO;
-    bench::trace("appcheck: DCAppAttestService.isSupported=%d", value ? 1 : 0);
-    return value;
+
+    // A re-signed copy has no devicecheck.appattest-environment entitlement, so
+    // key generation fails and the client ships a half-built attestation — the
+    // shape a server reads as "tampered". Reporting unsupported makes the
+    // provider take the DeviceCheck-only fallback, which every pre-A12 device
+    // takes too and which the server must therefore accept.
+    NSString* documents = [NSSearchPathForDirectoriesInDomains(
+        NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+    BOOL keepAttest = [[NSFileManager defaultManager]
+        fileExistsAtPath:[documents stringByAppendingPathComponent:@"bench_keep_attest"]];
+
+    bench::trace("appcheck: DCAppAttestService.isSupported=%d reported=%d",
+                 value ? 1 : 0, keepAttest ? (value ? 1 : 0) : 0);
+    return keepAttest ? value : NO;
 }
 
 void benchDeviceToken(id self, SEL _cmd, TokenHandler completion) {
     TokenHandler wrapped = ^(NSData* token, NSError* error) {
         logData(@"DCDevice.token", token);
         logError(@"DCDevice.token", error);
-        if (completion) completion(token, error);
+        NSData* served = token;
+
+        NSString* documents = [NSSearchPathForDirectoriesInDomains(
+            NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+        if (token.length > 0) {
+            const unsigned char* bytes = (const unsigned char*)token.bytes;
+            bench::trace("appcheck: token head=%02x%02x%02x%02x%02x%02x%02x%02x",
+                         bytes[0], bytes[1], bytes[2], bytes[3],
+                         bytes[4], bytes[5], bytes[6], bytes[7]);
+            [token writeToFile:[documents stringByAppendingPathComponent:@"bench_token.bin"]
+                    atomically:YES];
+        }
+
+        // Test lever: drop a file at Documents/bench_token_override.bin and that
+        // buffer becomes the token the client sends. Absent file, the OS value
+        // goes through unchanged.
+        NSString* override = [documents stringByAppendingPathComponent:@"bench_token_override.bin"];
+        NSData* replacement = [NSData dataWithContentsOfFile:override];
+        if (replacement.length > 0) {
+            bench::trace("appcheck: token override bytes=%lu", (unsigned long)replacement.length);
+            served = replacement;
+        }
+
+        if (completion) completion(served, error);
     };
     if (gOriginalDeviceToken) gOriginalDeviceToken(self, _cmd, wrapped);
 }

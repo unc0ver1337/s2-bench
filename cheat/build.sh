@@ -15,9 +15,9 @@ clang++ -x objective-c++ \
     -Wall -Wextra -Wno-unused-parameter \
     -dynamiclib \
     -install_name "@executable_path/Frameworks/libbench.dylib" \
-    -framework Foundation -framework UIKit -framework QuartzCore -framework CoreGraphics \
+    -framework Foundation -framework UIKit -framework QuartzCore -framework CoreGraphics -framework Security \
     -o "$OUT/libbench.dylib" \
-    "$ROOT/src/main.mm" "$ROOT/src/game.mm" "$ROOT/src/warden.mm" "$ROOT/src/appcheck.mm" "$ROOT/src/receipt.mm" "$ROOT/src/ui.mm"
+    "$ROOT/src/main.mm" "$ROOT/src/game.mm" "$ROOT/src/warden.mm" "$ROOT/src/appcheck.mm" "$ROOT/src/receipt.mm" "$ROOT/src/profile.mm" "$ROOT/src/ui.mm"
 
 echo "built $OUT/libbench.dylib"
 xcrun nm -gU "$OUT/libbench.dylib" | head -n 5 || true
