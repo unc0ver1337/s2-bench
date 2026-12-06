@@ -56,6 +56,20 @@ jobs:
             ONLY_ACTIVE_ARCH=NO \
             build
 
+      - name: Build overlay dylib
+        run: |
+          set -euo pipefail
+          xcrun --sdk iphoneos clang \
+            -arch arm64 \
+            -miphoneos-version-min=15.0 \
+            -dynamiclib -fobjc-arc -O2 \
+            -framework UIKit -framework Foundation \
+            -install_name @executable_path/../Frameworks/BenchOverlay.dylib \
+            injector/overlay/BenchOverlay.m \
+            -o injector/overlay/BenchOverlay.dylib
+          ls -l injector/overlay/BenchOverlay.dylib
+          xcrun --sdk iphoneos dwarfdump --uuid injector/overlay/BenchOverlay.dylib || true
+
       - name: Package IPA
         run: |
           set -euo pipefail
@@ -63,6 +77,10 @@ jobs:
           test -n "$APP"
           echo "app: $APP"
           ls -la "$APP"
+
+          mkdir -p "$APP/Frameworks"
+          cp injector/overlay/BenchOverlay.dylib "$APP/Frameworks/BenchOverlay.dylib"
+          ls -l "$APP/Frameworks"
 
           rm -rf out && mkdir -p out/Payload
           cp -R "$APP" out/Payload/
