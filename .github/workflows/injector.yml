@@ -43,6 +43,27 @@ jobs:
           ldid -S cheat/build/libbench.dylib
           xcrun codesign -dvvv cheat/build/libbench.dylib 2>&1 | head -n 12 || true
 
+      - name: Audit remote-call symbols
+        run: |
+          set -euo pipefail
+  
+          # Every do_remote_call_stable() name has to resolve through dlsym in the
+          # target process. csops is a private stub that is still exported; dlerror
+          # lives in libdyld. Grep the SDK stubs instead of assuming, and fail the
+          # build on a miss so a device test never burns on an unresolved symbol.
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          STUBS="$SDK/usr/lib"
+          missing=0
+          for sym in csops dlopen dlerror malloc memset pthread_exit; do
+            if grep -rqw -- "$sym" "$STUBS" 2>/dev/null; then
+              echo "ok   $sym"
+            else
+              echo "MISS $sym"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
       - name: Build injector app
         run: |
           set -euo pipefail
