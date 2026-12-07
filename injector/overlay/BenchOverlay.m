@@ -20,6 +20,8 @@
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 
+#import "BenchStamp.h"
+
 #include <fcntl.h>
 #include <string.h>
 #include <unistd.h>
@@ -104,9 +106,9 @@ static BenchPayload gBenchPayload;
 static uint64_t gBenchTicks = 0;
 
 static void BenchWriteHeartbeat(void) {
-    char line[128];
-    int length = snprintf(line, sizeof(line), "ready ticks=%llu pid=%d\n",
-                          (unsigned long long)gBenchTicks, getpid());
+    char line[192];
+    int length = snprintf(line, sizeof(line), "ready ticks=%llu pid=%d build=%s\n",
+                          (unsigned long long)gBenchTicks, getpid(), BENCH_STAMP);
 
     int fd = open(BENCH_READY_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) fd = open(BENCH_READY_PATH_ALT, O_WRONLY | O_CREAT | O_TRUNC, 0644);

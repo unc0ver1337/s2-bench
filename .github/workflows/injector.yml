@@ -41,6 +41,20 @@ jobs:
             fi
           done
 
+      - name: Stamp the build
+        run: |
+          set -euo pipefail
+          STAMP="bench-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}"
+          echo "stamp: $STAMP"
+          for header in injector/darksword-kexploit-fun/BenchStamp.h injector/overlay/BenchStamp.h; do
+            cat > "$header" <<EOF
+#ifndef BENCH_STAMP
+#define BENCH_STAMP "$STAMP"
+#endif
+EOF
+          done
+          cat injector/darksword-kexploit-fun/BenchStamp.h
+
       - name: Build injector app
         run: |
           set -euo pipefail
@@ -84,6 +98,14 @@ jobs:
             injector/overlay/BenchOverlay.arm64.dylib \
             -output injector/overlay/BenchOverlay.dylib
           rm -f injector/overlay/BenchOverlay.arm64e.dylib injector/overlay/BenchOverlay.arm64.dylib
+          # ld64 does not emit LC_CODE_SIGNATURE for a bare -dynamiclib, so the
+          # image reaches dyld with no code blob at all and dlopen answers
+          # "code signature invalid in <uuid>" before SpringBoard's flags are
+          # ever consulted. An ad-hoc signature gives it a CodeDirectory to
+          # validate; the load itself is permitted by the cleared CS_REQUIRE_LV.
+          xcrun codesign --force --sign - --timestamp=none \
+            injector/overlay/BenchOverlay.dylib
+          xcrun codesign --verify --verbose=2 injector/overlay/BenchOverlay.dylib
           ls -l injector/overlay/BenchOverlay.dylib
           xcrun lipo -info injector/overlay/BenchOverlay.dylib
           xcrun --sdk iphoneos dwarfdump --uuid injector/overlay/BenchOverlay.dylib || true
@@ -115,7 +137,7 @@ jobs:
           TAG="bench-injector-${GITHUB_RUN_NUMBER}"
           gh release create "$TAG" \
             --title "Bench injector ${GITHUB_RUN_NUMBER}" \
-            --notes "External cheat build: one button (RUN EXPLOIT then RUN CHEAT), settings moved to their own screen, engine attaches to the running game through task_for_pid and Mach VM. No dylib, no dlopen, no page patching." \
+            --notes "External cheat build ${GITHUB_RUN_NUMBER}. The app exploits the kernel once, attaches to the running game through the kernel vm_map, then forks a detached daemon that owns the attach - closing the app no longer stops the cheat. The SpringBoard overlay is ad-hoc signed before packaging, and the class scan now starts at the resolved Unity image instead of sweeping the whole map blindly. Build stamp: ${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}." \
             --repo "$GITHUB_REPOSITORY" || true
           gh release upload "$TAG" BenchInjector.ipa BenchInjector.ipa.sha256 --clobber --repo "$GITHUB_REPOSITORY"
           echo "release=$TAG" >> "$GITHUB_STEP_SUMMARY"
