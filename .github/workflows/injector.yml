@@ -47,11 +47,11 @@ jobs:
           STAMP="bench-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}"
           echo "stamp: $STAMP"
           for header in injector/darksword-kexploit-fun/BenchStamp.h injector/overlay/BenchStamp.h; do
-            cat > "$header" <<EOF
-#ifndef BENCH_STAMP
-#define BENCH_STAMP "$STAMP"
-#endif
-EOF
+            {
+              echo '#ifndef BENCH_STAMP'
+              echo "#define BENCH_STAMP \"$STAMP\""
+              echo '#endif'
+            } > "$header"
           done
           cat injector/darksword-kexploit-fun/BenchStamp.h
 
